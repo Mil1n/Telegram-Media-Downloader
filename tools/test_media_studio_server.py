@@ -24,6 +24,14 @@ class MediaStudioServerTests(unittest.TestCase):
         except HTTPError as e:return e.code,json.load(e)
     def ok(self,action,data=None):
         status,result=self.request(action,data);self.assertEqual(status,200,result);return result
+    def test_local_icon(self):
+        import base64, re
+        with urlopen(self.url+"/",timeout=10) as response:
+            html=response.read().decode("utf-8")
+            self.assertIn("img-src 'self' data:",response.headers["Content-Security-Policy"])
+        encoded=re.search(r'<link rel="icon" type="image/svg\+xml" href="data:image/svg\+xml;base64,([^"]+)"',html).group(1)
+        self.assertEqual(base64.b64decode(encoded),Path(__file__).with_name("media_studio_ui").joinpath("icon.svg").read_bytes().strip())
+        self.assertIn('class="mark" src="data:image/svg+xml;base64,'+encoded,html)
     def test_api_security(self):
         self.assertEqual(self.request("scan",{"root":str(self.root)},token=False)[0],403)
         self.assertEqual(self.request("scan",{"root":str(self.root)},origin="https://example.invalid")[0],403)

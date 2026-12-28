@@ -1,0 +1,97 @@
+name: Publish Media Studio v1.0.1
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/release-media-studio-icon.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-studio-v1-icon-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Mil1n/Telegram-Media-Downloader' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test Media Studio
+        run: python -m unittest discover -s tools -v
+      - name: Package standalone ZIP
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_DEFLATED
+          root = Path('tools')
+          files = [
+              ('READ_ME.txt', root / 'media_studio_zip_readme.txt'),
+              *[(name, root / name) for name in [
+                  'media_studio.py', 'media_studio_catalog.py',
+                  'media_studio_organizer.py', 'media_studio_archive.py',
+                  'start_media_studio.bat', 'media_studio_browser_check.py',
+                  'test_media_studio_archive.py', 'test_media_studio_catalog.py',
+                  'test_media_studio_organizer.py', 'test_media_studio_server.py',
+                  'media_studio_ui/index.html', 'media_studio_ui/studio.css',
+                  'media_studio_ui/studio.js', 'media_studio_ui/icon.svg',
+              ]],
+              ('LICENSE', Path('LICENSE')),
+              ('COPYRIGHT.md', Path('COPYRIGHT.md')),
+              ('media_catalog.py', root / 'media_catalog.py'),
+          ]
+          with ZipFile('MIL1N_Media_Studio.zip', 'w', compression=ZIP_DEFLATED) as z:
+              for name, source in files:
+                  z.write(source, 'MIL1N-Media-Studio/' + name)
+          with ZipFile('MIL1N_Media_Studio.zip') as z:
+              assert z.testzip() is None
+              z.extractall('release-check')
+          PY
+          (cd release-check/MIL1N-Media-Studio && python -m unittest discover -v)
+          sha256sum MIL1N_Media_Studio.zip > MIL1N_Media_Studio.zip.sha256
+      - name: Publish one fixed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=media-studio-v1.0.1
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; no changes made."
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
+            exit 0
+          fi
+          cat > release-notes.md <<'NOTES'
+          ## MIL1N Media Studio v1.0.1
+
+          Обновление иконки вкладки и логотипа. Отдельная локальная медиатека для уже сохранённых файлов:
+          - Поиск, фильтрация, избранное и предпросмотр.
+          - Поиск точных дубликатов по SHA-256.
+          - Сортировка с предварительным просмотром и отменой.
+          - Архивные копии с проверкой целостности.
+          - Работа на компьютере без внешних запросов.
+
+          ### Установка на Windows
+          1. Скачайте `MIL1N_Media_Studio.zip` из Assets.
+          2. Распакуйте архив полностью.
+          3. При необходимости установите Python 3.10+ и запустите `start_media_studio.bat`.
+
+          ZIP содержит только локальную медиатеку. Исходный Telegram userscript не изменён и не входит в архив.
+          Используйте только файлы, на обработку которых у вас есть права.
+          NOTES
+          gh release create "$tag" MIL1N_Media_Studio.zip MIL1N_Media_Studio.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "MIL1N Media Studio v1.0.1" --notes-file release-notes.md --latest=false
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
