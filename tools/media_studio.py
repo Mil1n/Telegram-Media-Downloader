@@ -98,13 +98,14 @@ def read_preview_bytes(root,entry,limit):
             target,before=catalog._checked_path(root,root_info,parts)
             catalog._verify_file(before,entry,root_info)
             file_fd=os.open(target,flags)
-        catalog._verify_file(os.fstat(file_fd),entry,root_info)
+        opened=os.fstat(file_fd);catalog._verify_file(opened,entry,root_info)
         chunks=[];remaining=limit
         while remaining:
             chunk=os.read(file_fd,min(remaining,65536))
             if not chunk:break
             chunks.append(chunk);remaining-=len(chunk)
-        catalog._verify_file(os.fstat(file_fd),entry,root_info)
+        finished=os.fstat(file_fd);catalog._verify_file(finished,entry,root_info)
+        if opened.st_ctime_ns!=finished.st_ctime_ns:raise ValueError("File metadata changed during preview; rescan the catalogue.")
         _,after=catalog._checked_path(root,root_info,parts)
         catalog._verify_file(after,entry,root_info)
         return b"".join(chunks)

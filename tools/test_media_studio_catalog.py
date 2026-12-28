@@ -7,6 +7,7 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 try:
@@ -128,13 +129,32 @@ class MediaStudioCatalogTests(unittest.TestCase):
         self.assertEqual(len(dup.groups[0].entries), 2)
         self.assertEqual(dup.groups[0].distinct_files, 1)
 
+    def test_windows_path_and_descriptor_metadata_times(self):
+        # Emulate CPython's Windows lstat/fstat difference without removing
+        # validation of actual file identity, size, mtime or birth time.
+        common = dict(st_mode=0o100644, st_dev=12, st_ino=34,
+                      st_size=3, st_mtime_ns=100, st_birthtime_ns=25)
+        path_stat = SimpleNamespace(**common, st_ctime_ns=25)
+        handle_stat = SimpleNamespace(**common, st_ctime_ns=26)
+        root_stat = SimpleNamespace(st_dev=12)
+        with patch.object(catalog.os, "name", "nt"):
+            row = catalog.MediaEntry("x.png", "Images", 3, 100, "1970-01",
+                                     12, 34, catalog._stable_metadata_time(path_stat))
+            catalog._verify_file(handle_stat, row, root_stat)
+            for field, value in (("st_ino", 77), ("st_mtime_ns", 101),
+                                 ("st_size", 4), ("st_birthtime_ns", 27)):
+                modified = SimpleNamespace(**vars(handle_stat))
+                setattr(modified, field, value)
+                with self.assertRaises(ValueError):
+                    catalog._verify_file(modified, row, root_stat)
+
     def test_changed_files_not_hashed_with_stale_catalogue(self):
         a = self.put("a.png", b"123")
         self.put("b.png", b"123")
         rows = self.scan().entries
         a.write_bytes(b"changed")
         dup = catalog.find_duplicates(self.root, rows)
-        self.assertEqual(dup.hashed, 1)
+        self.assertEqual(dup.hashed, 1, dup.errors)
         self.assertEqual(dup.groups, [])
         self.assertEqual([i.relative_path for i in dup.errors], ["a.png"])
 
@@ -147,7 +167,7 @@ class MediaStudioCatalogTests(unittest.TestCase):
         a.unlink()
         self.create_symlink(a, outside)
         dup = catalog.find_duplicates(self.root, rows)
-        self.assertEqual(dup.hashed, 1)
+        self.assertEqual(dup.hashed, 1, dup.errors)
         self.assertFalse(dup.groups)
         self.assertEqual([e.relative_path for e in dup.errors], ["a.jpg"])
         self.assertEqual(outside.read_bytes(), b"abc")
@@ -159,7 +179,7 @@ class MediaStudioCatalogTests(unittest.TestCase):
         outside = replace(row1, relative_path="../private.txt")
         reserved = replace(row2, relative_path=".mil1n-media-studio/data")
         dup = catalog.find_duplicates(self.root, [row1, row1, row2, outside, reserved])
-        self.assertEqual(dup.hashed, 2)
+        self.assertEqual(dup.hashed, 2, dup.errors)
         self.assertEqual(len(dup.groups), 1)
         self.assertEqual(len(dup.groups[0].entries), 2)
         self.assertEqual(len(dup.errors), 2)
@@ -175,7 +195,7 @@ class MediaStudioCatalogTests(unittest.TestCase):
         counter.clear()
         dup = catalog.find_duplicates(self.root, self.scan().entries, progress=lambda n: counter.append(n), cancel=lambda: len(counter) >= 1)
         self.assertTrue(dup.cancelled)
-        self.assertEqual(dup.hashed, 1)
+        self.assertEqual(dup.hashed, 1, dup.errors)
         self.assertEqual(dup.groups, [])
 
     def test_file_identity_checked_before_any_content_read(self):

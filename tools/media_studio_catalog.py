@@ -221,13 +221,23 @@ def _checked_path(root: Path, root_info: os.stat_result, parts: tuple[str, ...],
     return target, info
 
 
+def _stable_metadata_time(info: os.stat_result) -> int:
+    # CPython on Windows can report creation time via lstat but change time
+    # via fstat. Compare birth time consistently on 3.12+; on older Python
+    # Windows ctime was creation time in both interfaces. POSIX uses ctime.
+    # See https://github.com/python/cpython/issues/157671
+    if os.name == "nt":
+        return getattr(info, "st_birthtime_ns", info.st_ctime_ns)
+    return info.st_ctime_ns
+
+
 def _entry(relative_path: str, info: os.stat_result) -> MediaEntry:
     if not stat.S_ISREG(info.st_mode) or _link_or_reparse(info) or info.st_size < 0:
         raise ValueError("Not a regular local file.")
     date = datetime.fromtimestamp(info.st_mtime_ns // 1_000_000_000, timezone.utc)
     return MediaEntry(
         relative_path, classify(relative_path), info.st_size, info.st_mtime_ns,
-        f"{date.year:04d}-{date.month:02d}", info.st_dev, info.st_ino, info.st_ctime_ns,
+        f"{date.year:04d}-{date.month:02d}", info.st_dev, info.st_ino, _stable_metadata_time(info),
     )
 
 
@@ -348,7 +358,7 @@ def _verify_file(info: os.stat_result, entry: MediaEntry, root_info: os.stat_res
         raise ValueError("File identity changed; rescan the catalogue.")
     if (info.st_size, info.st_mtime_ns) != (entry.size, entry.mtime_ns):
         raise ValueError("File size or time changed; rescan the catalogue.")
-    if entry.ctime_ns and info.st_ctime_ns != entry.ctime_ns:
+    if entry.ctime_ns and _stable_metadata_time(info) != entry.ctime_ns:
         raise ValueError("File metadata changed; rescan the catalogue.")
 
 
@@ -368,7 +378,8 @@ def _hash_file(root: Path, root_info: os.stat_result, entry: MediaEntry, cancel:
             file_fd = os.open(target, flags)
         # Verify the opened file BEFORE reading any contents, even where an
         # atomic no-follow flag is unavailable.
-        _verify_file(os.fstat(file_fd), entry, root_info)
+        opened = os.fstat(file_fd)
+        _verify_file(opened, entry, root_info)
         hasher = hashlib.sha256()
         bytes_read = 0
         while True:
@@ -380,7 +391,10 @@ def _hash_file(root: Path, root_info: os.stat_result, entry: MediaEntry, cancel:
             if bytes_read > entry.size:
                 raise ValueError("File grew during hashing; rescan the catalogue.")
             hasher.update(data)
-        _verify_file(os.fstat(file_fd), entry, root_info)
+        finished = os.fstat(file_fd)
+        _verify_file(finished, entry, root_info)
+        if opened.st_ctime_ns != finished.st_ctime_ns:
+            raise ValueError("File metadata changed during hashing; rescan the catalogue.")
         if bytes_read != entry.size:
             raise ValueError("File changed during hashing; rescan the catalogue.")
         # Verify that the current name still refers to the same stable file.
